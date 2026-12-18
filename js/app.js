@@ -1,4 +1,7 @@
 const WIKI = "https://oldschool.runescape.wiki";
+// Folder the scraper saves item images into, relative to index.html.
+// Local images are tried first; the wiki is only a backup if a file is missing.
+const LOCAL_IMG_DIR = "support/wikiImgs";
 const COLS = 8;
 
 function slugify(text) {
@@ -200,7 +203,15 @@ function getVariantLabel(variant) {
 // there's no override, meaning "use the id's normal icon".
 function getVariantIcon(variant) {
   if (typeof variant !== "object" || variant === null || !variant.icon) return null;
-  return variant.icon.indexOf("http") === 0 ? variant.icon : `${WIKI}/images/${variant.icon}`;
+  // Full URLs are left alone; wiki filenames now map to the local copy saved by id.
+  return variant.icon.indexOf("http") === 0 ? variant.icon : `${LOCAL_IMG_DIR}/${variant.id}.png`;
+}
+// The old (pre-local-images) source for a variant's `icon`: the wiki image
+// path. Used as a backup if the local file doesn't exist. Null when the icon
+// is already a full URL (nothing else to fall back to) or there's no override.
+function getVariantIconFallback(variant) {
+  if (typeof variant !== "object" || variant === null || !variant.icon) return null;
+  return variant.icon.indexOf("http") === 0 ? null : `${WIKI}/images/${variant.icon}`;
 }
 // Finds the variants-list entry (plain id or `{id,...}`) matching a given
 // item id, so its `icon`/`name` overrides can be looked up for whichever
@@ -472,6 +483,22 @@ function resolveItem(id) {
     capitalizedPage = "Imbued_Guthix_cape";
   } 
 
+  if (capitalizedPage === "Blood_moon_chestplate") {
+    capitalizedPage = "Blood_Moon_chestplate";
+  } 
+
+  if (capitalizedPage === "Blood_moon_helm") {
+    capitalizedPage = "Blood_Moon_helm";
+  } 
+
+  if (capitalizedPage === "Blood_moon_tassets") {
+    capitalizedPage = "Blood_Moon_tassets";
+  }
+
+  if (capitalizedPage === "Heavy_bonesackopened") {
+    capitalizedPage = "Heavy_bonesack";
+  } 
+
   if (capitalizedPage === "Blessed_dizana's_quiver") {
     capitalizedPage = "Blessed_Dizana's_quiver";
   }
@@ -675,6 +702,10 @@ function resolveItem(id) {
     cleanPage  = "Water_container_(Tombs_of_Amascut)";
   }  
 
+  if (cleanPage === "heavy_bonesackopened") {
+    cleanPage  = "heavy_bonesack";
+  }  
+
   // if (cleanPage == "Sunlight_moth_mix#2_dose"){
   //   return {
   //     name,
@@ -685,9 +716,21 @@ function resolveItem(id) {
 
   return {
     name,
-    icon: `${WIKI}/images/${capitalizedPage}.png`,
+    icon: `${LOCAL_IMG_DIR}/${id}.png`,                        // local copy
+    wikiIcon: `${WIKI}/images/${capitalizedPage}.png`, // fallback if the local file is missing
     link: `${WIKI}/w/${cleanPage}`
   };
+}
+
+// Use the local image; if it 404s (e.g. listed in missing.txt), fall back to the wiki once.
+function setIconWithFallback(img, src, fallback) {
+  img.src = src;
+  if (fallback && fallback !== src) {
+    img.addEventListener("error", () => { img.src = fallback; }, { once: true });
+  }
+}
+function setItemIcon(img, item) {
+  setIconWithFallback(img, item.icon, item.wikiIcon);
 }
 
 // -------- Grid rendering (from a flat layout[] array) --------
@@ -714,7 +757,7 @@ function renderGrid(layout) {
         link.target = "_blank";
         link.rel = "noopener";
         const img = document.createElement("img");
-        img.src = item.icon;
+        setItemIcon(img, item);
         img.alt = item.name;
         img.loading = "lazy";
         link.appendChild(img);
@@ -836,7 +879,7 @@ function renderSetup(setup, headingTag) {
 
     const sbIcon = document.createElement("img");
     sbIcon.className = "spellbook-icon";
-    sbIcon.src = `${WIKI}/images/${spellbook.file}`;
+    setIconWithFallback(sbIcon, `${LOCAL_IMG_DIR}/spellbooks/${spellbook.file}`, `${WIKI}/images/${spellbook.file}`);
     sbIcon.alt = "";
     sbIcon.loading = "lazy";
     sbRow.appendChild(sbIcon);
@@ -1055,7 +1098,7 @@ function renderBossPage(boss, modeParam) {
   if (pet) {
     const petImg = document.createElement("img");
     petImg.className = "boss-pet-icon";
-    petImg.src = `${WIKI}/images/${pet.file}`;
+    setIconWithFallback(petImg, `${LOCAL_IMG_DIR}/pets/${pet.file}`, `${WIKI}/images/${pet.file}`);
     petImg.alt = `${pet.name} pet`;
     petImg.title = pet.name;
     petImg.loading = "lazy";
@@ -1407,6 +1450,335 @@ function renderConverter() {
   });
 }
 
+// -------- Rune Calculator page --------
+// Pick spells from any of the four spellbooks and work out the fewest runes
+// (counting each rune type, or combination rune, as one) that can cast them
+// all. Combination runes (dust, mist, mud, smoke, steam, lava) count as both
+// of their elemental runes, so they're used wherever they cut the total down.
+
+// Spells picked so far, kept across visits to the page until cleared.
+const runeCalcSelected = new Set();
+
+// Wiki image for a rune (the backup source).
+function getRuneWikiIconUrl(id) {
+  return `${WIKI}/images/${wikiImageFile(`${id.charAt(0).toUpperCase()}${id.slice(1)} rune`)}`;
+}
+// Local copy of the rune's item icon (default); wiki image if it has no known item id.
+function getRuneIconUrl(id) {
+  const itemId = typeof RUNE_ITEM_IDS !== "undefined" ? RUNE_ITEM_IDS[id] : null;
+  return itemId ? `${LOCAL_IMG_DIR}/${itemId}.png` : getRuneWikiIconUrl(id);
+}
+
+// Returns null when nothing needing runes is selected. Otherwise:
+//   count      - the fewest runes needed
+//   options    - every way of reaching that count ({ combos, singles })
+//   plainCount - how many runes it takes without combination runes
+function computeRuneOptions(spells) {
+  const needed = new Set();
+  spells.forEach((s) => s.runes.forEach((r) => needed.add(r)));
+  if (needed.size === 0) return null;
+
+  // A combination rune only helps if both of its runes are needed.
+  const eligible = Object.keys(COMBINATION_RUNES).filter((c) =>
+    COMBINATION_RUNES[c].runes.every((r) => needed.has(r)),
+  );
+
+  let best = Infinity;
+  let options = [];
+  for (let mask = 0; mask < 1 << eligible.length; mask++) {
+    const combos = eligible.filter((_, i) => mask & (1 << i));
+    // Skip overlapping picks (e.g. mist + smoke both covering air): swapping
+    // one for a plain rune gives the same total without wasting an element.
+    const covered = new Set();
+    let overlaps = false;
+    combos.forEach((c) =>
+      COMBINATION_RUNES[c].runes.forEach((r) => {
+        if (covered.has(r)) overlaps = true;
+        covered.add(r);
+      }),
+    );
+    if (overlaps) continue;
+    const singles = RUNE_ORDER.filter((r) => needed.has(r) && !covered.has(r));
+    const total = combos.length + singles.length;
+    if (total < best) {
+      best = total;
+      options = [];
+    }
+    if (total === best) options.push({ combos, singles });
+  }
+
+  // Fewest combination runes first - they're the harder ones to get hold of.
+  options.sort((a, b) => a.combos.length - b.combos.length);
+  return { count: best, options, plainCount: needed.size };
+}
+
+function renderRuneChip(iconUrl, label, sublabel, differs, fallbackUrl) {
+  const chip = document.createElement("div");
+  chip.className = "rune-chip" + (differs ? " differs" : "");
+
+  const img = document.createElement("img");
+  setIconWithFallback(img, iconUrl, fallbackUrl);
+  img.alt = "";
+  img.loading = "lazy";
+  chip.appendChild(img);
+
+  const text = document.createElement("div");
+  text.className = "rune-chip-text";
+  const name = document.createElement("span");
+  name.className = "rune-chip-name";
+  name.textContent = label;
+  text.appendChild(name);
+  if (sublabel) {
+    const sub = document.createElement("span");
+    sub.className = "rune-chip-sub";
+    sub.textContent = sublabel;
+    text.appendChild(sub);
+  }
+  chip.appendChild(text);
+  return chip;
+}
+
+function renderRuneResults(container) {
+  container.innerHTML = "";
+
+  const selected = [];
+  Object.keys(SPELLBOOK_SPELLS).forEach((sb) => {
+    SPELLBOOK_SPELLS[sb].forEach((spell) => {
+      if (runeCalcSelected.has(spell.key)) selected.push(spell);
+    });
+  });
+
+  const heading = document.createElement("h2");
+  heading.className = "section-heading runecalc-results-heading";
+  heading.textContent = "Runes needed";
+  container.appendChild(heading);
+
+  const result = computeRuneOptions(selected);
+  if (!result) {
+    const p = document.createElement("p");
+    p.className = "no-setup";
+    p.textContent = "Select some spells above to see which runes you need.";
+    container.appendChild(p);
+    return;
+  }
+
+  const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+  const summary = document.createElement("p");
+  summary.className = "runecalc-summary";
+  let summaryText = `${plural(selected.length, "spell")} selected, castable with ${plural(result.count, "rune")}.`;
+  if (result.plainCount > result.count) {
+    summaryText += ` (${result.plainCount} without combination runes)`;
+  }
+  summary.textContent = summaryText;
+  container.appendChild(summary);
+
+  const multiple = result.options.length > 1;
+  if (multiple) {
+    const multi = document.createElement("p");
+    multi.className = "runecalc-summary";
+    multi.textContent = `There are ${result.options.length} ways to do this with ${plural(result.count, "rune")} - any of these work. Highlighted runes are the ones that differ between options.`;
+    container.appendChild(multi);
+  }
+
+  // Runes (or combination runes) that appear in every option are the shared
+  // part; everything else is what makes the options different.
+  const itemsOf = (option) => [...option.combos, ...option.singles];
+  const common = new Set(itemsOf(result.options[0]));
+  result.options.forEach((option) => {
+    const items = new Set(itemsOf(option));
+    [...common].forEach((id) => {
+      if (!items.has(id)) common.delete(id);
+    });
+  });
+
+  result.options.forEach((option, i) => {
+    const card = document.createElement("div");
+    card.className = "runecalc-option";
+
+    if (multiple) {
+      const label = document.createElement("div");
+      label.className = "runecalc-option-label";
+      label.textContent = `Option ${i + 1}`;
+      card.appendChild(label);
+    }
+
+    // With several options, put the differing runes first so they line up.
+    let items = itemsOf(option);
+    if (multiple) {
+      items = [...items.filter((id) => !common.has(id)), ...items.filter((id) => common.has(id))];
+    }
+
+    const chips = document.createElement("div");
+    chips.className = "rune-chips";
+    items.forEach((id) => {
+      const differs = multiple && !common.has(id);
+      if (COMBINATION_RUNES[id]) {
+        const combo = COMBINATION_RUNES[id];
+        const covers = combo.runes.map((r) => RUNE_NAMES[r]).join(" + ");
+        chips.appendChild(renderRuneChip(getRuneIconUrl(id), `${combo.name} rune`, covers, differs, getRuneWikiIconUrl(id)));
+      } else {
+        chips.appendChild(renderRuneChip(getRuneIconUrl(id), `${RUNE_NAMES[id]} rune`, null, differs, getRuneWikiIconUrl(id)));
+      }
+    });
+    card.appendChild(chips);
+    container.appendChild(card);
+  });
+
+  // Non-rune items some of the selected spells need (e.g. a banana).
+  const extras = new Map();
+  selected.forEach((spell) =>
+    spell.items.forEach((item) => {
+      if (!extras.has(item.name)) extras.set(item.name, { item, spells: [] });
+      extras.get(item.name).spells.push(spell.name);
+    }),
+  );
+  if (extras.size > 0) {
+    const card = document.createElement("div");
+    card.className = "runecalc-option";
+    const label = document.createElement("div");
+    label.className = "runecalc-option-label";
+    label.textContent = "Also needed";
+    card.appendChild(label);
+    const chips = document.createElement("div");
+    chips.className = "rune-chips";
+    extras.forEach(({ item, spells }) => {
+      chips.appendChild(
+        renderRuneChip(`${LOCAL_IMG_DIR}/spells/${item.icon}`, item.name, spells.join(", "), false, `${WIKI}/images/${item.icon}`),
+      );
+    });
+    card.appendChild(chips);
+    container.appendChild(card);
+  }
+}
+
+// Height of one row of spells in the spellbook panels.
+const SPELL_ROW_PX = 44;
+
+function renderRuneCalculator() {
+  const main = document.getElementById("main");
+  main.innerHTML = "";
+
+  const header = document.createElement("div");
+  header.className = "boss-header";
+  const h1 = document.createElement("h1");
+  h1.textContent = "Rune Calculator";
+  header.appendChild(h1);
+
+  const clearBtn = document.createElement("button");
+  clearBtn.type = "button";
+  clearBtn.className = "preferences-reset-btn";
+  clearBtn.textContent = "Clear selection";
+  header.appendChild(clearBtn);
+  main.appendChild(header);
+
+  const intro = document.createElement("p");
+  intro.className = "preferences-intro";
+  intro.textContent =
+    "Click the spells you want to be able to cast and the fewest runes needed to cast all of them will be shown underneath, using combination runes where possible.";
+  main.appendChild(intro);
+
+  const results = document.createElement("div");
+  results.className = "runecalc-results";
+
+  const wrapper = document.createElement("div");
+  wrapper.className = "setup-row-wrapper";
+
+  const slotsByKey = new Map();
+
+  // Every spellbook panel is as tall as the tallest one.
+  const maxRows = Math.max(
+    ...[0, 1, 2, 3].map((sb) => Math.ceil(SPELLBOOK_SPELLS[sb].length / SPELLBOOK_COLUMNS[sb])),
+  );
+
+  [0, 1, 2, 3].forEach((sb) => {
+    const spellbook = SPELLBOOKS[sb];
+    const spells = SPELLBOOK_SPELLS[sb];
+    const cols = SPELLBOOK_COLUMNS[sb];
+    const rows = Math.ceil(spells.length / cols);
+
+    const card = document.createElement("div");
+    card.className = "setup-card";
+
+    const heading = document.createElement("h2");
+    heading.className = "setup-heading";
+    const title = document.createElement("div");
+    title.className = "setup-title runecalc-book-title";
+    const icon = document.createElement("img");
+    icon.className = "runecalc-book-icon";
+    setIconWithFallback(icon, `${LOCAL_IMG_DIR}/spellbooks/${spellbook.file}`, `${WIKI}/images/${spellbook.file}`);
+    icon.alt = "";
+    title.appendChild(icon);
+    const titleText = document.createElement("span");
+    titleText.textContent = `${spellbook.name} spellbook`;
+    title.appendChild(titleText);
+    heading.appendChild(title);
+    card.appendChild(heading);
+
+    const grid = document.createElement("div");
+    grid.className = "spellbook-grid";
+    grid.style.gridTemplateColumns = `repeat(${cols}, 1fr)`;
+    grid.style.gridTemplateRows = `repeat(${rows}, 1fr)`;
+    grid.style.height = `${maxRows * SPELL_ROW_PX}px`;
+
+    spells.forEach((spell) => {
+      // Inert spells (home / minigame teleports, Enchant Crossbow Bolt) are
+      // shown to keep the layout right, but can't be selected.
+      const slot = document.createElement(spell.inert ? "div" : "button");
+      slot.className = "spell-slot" + (spell.inert ? " inert" : "");
+      if (!spell.inert) slot.type = "button";
+
+      const runeList = spell.runes.map((r) => RUNE_NAMES[r].toLowerCase()).join(", ");
+      const extraItems = spell.items.map((i) => `, ${i.name.toLowerCase()}`).join("");
+      slot.title = spell.inert
+        ? `${spell.name}${spell.level ? ` (level ${spell.level})` : ""} - ${spell.note}`
+        : `${spell.name} (level ${spell.level}) - ${runeList}${extraItems}`;
+
+      const img = document.createElement("img");
+      setIconWithFallback(img, `${LOCAL_IMG_DIR}/spells/${spell.icon}`, `${WIKI}/images/${spell.icon}`);
+      img.alt = spell.name;
+      img.loading = "lazy";
+      slot.appendChild(img);
+
+      if (!spell.inert) {
+        slot.setAttribute("aria-label", spell.name);
+        const isOn = runeCalcSelected.has(spell.key);
+        slot.classList.toggle("selected", isOn);
+        slot.setAttribute("aria-pressed", String(isOn));
+
+        slot.addEventListener("click", () => {
+          const nowOn = !runeCalcSelected.has(spell.key);
+          if (nowOn) runeCalcSelected.add(spell.key);
+          else runeCalcSelected.delete(spell.key);
+          slot.classList.toggle("selected", nowOn);
+          slot.setAttribute("aria-pressed", String(nowOn));
+          renderRuneResults(results);
+        });
+        slotsByKey.set(spell.key, slot);
+      }
+
+      grid.appendChild(slot);
+    });
+
+    card.appendChild(grid);
+    wrapper.appendChild(card);
+  });
+
+  main.appendChild(wrapper);
+  main.appendChild(results);
+
+  clearBtn.addEventListener("click", () => {
+    runeCalcSelected.clear();
+    slotsByKey.forEach((slot) => {
+      slot.classList.remove("selected");
+      slot.setAttribute("aria-pressed", "false");
+    });
+    renderRuneResults(results);
+  });
+
+  renderRuneResults(results);
+}
+
 // -------- Sidebar + routing --------
 
 function buildTopNav() {
@@ -1420,6 +1792,13 @@ function buildTopNav() {
   homeLink.dataset.slug = "";
   top.appendChild(homeLink);
 
+  const preferencesLink = document.createElement("a");
+  preferencesLink.className = "boss-link nav-primary";
+  preferencesLink.href = "#preferences";
+  preferencesLink.textContent = "Preferences";
+  preferencesLink.dataset.slug = "preferences";
+  top.appendChild(preferencesLink);
+
   const converterLink = document.createElement("a");
   converterLink.className = "boss-link nav-primary";
   converterLink.href = "#converter";
@@ -1427,12 +1806,12 @@ function buildTopNav() {
   converterLink.dataset.slug = "converter";
   top.appendChild(converterLink);
 
-  const preferencesLink = document.createElement("a");
-  preferencesLink.className = "boss-link nav-primary";
-  preferencesLink.href = "#preferences";
-  preferencesLink.textContent = "Preferences";
-  preferencesLink.dataset.slug = "preferences";
-  top.appendChild(preferencesLink);
+  const runeCalcLink = document.createElement("a");
+  runeCalcLink.className = "boss-link nav-primary";
+  runeCalcLink.href = "#rune-calculator";
+  runeCalcLink.textContent = "Rune Calculator";
+  runeCalcLink.dataset.slug = "rune-calculator";
+  top.appendChild(runeCalcLink);
 }
 
 // -------- Export all setups --------
@@ -1454,14 +1833,20 @@ const EXPORT_SECTIONS_FILENAME = "SectionsMassExport.json";
 
 // Section names for the Raids group, keyed by "boss name|mode key".
 const RAID_SECTION_NAMES = {
+  "Theatre of Blood|duo": "Duo ToB",
   "Theatre of Blood|trio": "Trio ToB",
   "Theatre of Blood|4s": "4s ToB",
+  "Theatre of Blood|5s": "5s ToB",
   "Theatre of Blood|hmt": "HMT",
+  "Chambers of Xeric|solo": "Solo CM",
   "Chambers of Xeric|trio": "CM 3s",
   "Chambers of Xeric|5s": "CM 5s",
   "Chambers of Xeric|7s": "CM 7s",
+  "Tombs of Amascut|solo 300s": "Solo 300 ToA",
   "Tombs of Amascut|400s": "ToA 400s",
   "Tombs of Amascut|500s": "ToA 500s",
+  "The Fractured Archive|duo": "Duo TFA",
+  "The Fractured Archive|trio": "Trio TFA",
 };
 
 const isMainSetup = (setup) => !setup || setup.prefGroup !== "alt";
@@ -1722,7 +2107,7 @@ function buildVariantSelect(variants, selectedId, onChange) {
 // `iconOverride`, if given (see getVariantIcon above), replaces the icon
 // src that would otherwise come from resolving `itemId` - the wiki link
 // and tooltip still reflect the actual item.
-function renderPreferenceIcon(itemId, iconOverride) {
+function renderPreferenceIcon(itemId, iconOverride, iconFallback) {
   let entry = null;
   try {
     entry = resolveItem(itemId);
@@ -1731,7 +2116,8 @@ function renderPreferenceIcon(itemId, iconOverride) {
   }
   if (!entry) {
     const img = document.createElement("img");
-    img.src = iconOverride || "";
+    if (iconOverride) setIconWithFallback(img, iconOverride, iconFallback);
+    else img.src = "";
     img.alt = "";
     img.loading = "lazy";
     return img;
@@ -1742,7 +2128,8 @@ function renderPreferenceIcon(itemId, iconOverride) {
   link.target = "_blank";
   link.rel = "noopener";
   const img = document.createElement("img");
-  img.src = iconOverride || entry.icon;
+  if (iconOverride) setIconWithFallback(img, iconOverride, iconFallback);
+  else setItemIcon(img, entry);
   img.alt = entry.name;
   img.loading = "lazy";
   link.appendChild(img);
@@ -1772,7 +2159,7 @@ function renderItemPreference(pref, choices) {
 
   const row = document.createElement("div");
   row.className = "preference-item-row";
-  row.appendChild(renderPreferenceIcon(selectedId, getVariantIcon(findVariant(pref.variants, selectedId))));
+  row.appendChild(renderPreferenceIcon(selectedId, getVariantIcon(findVariant(pref.variants, selectedId)), getVariantIconFallback(findVariant(pref.variants, selectedId))));
   row.appendChild(
     buildVariantSelect(pref.variants, selectedId, (newId) => {
       setItemPreferenceChoice(pref.key, newId === defaultId ? null : newId);
@@ -1918,7 +2305,7 @@ function renderSetPreference(pref, choices) {
     const defaultId = getPreferenceDefault(piece);
     const selectedId = choices[storageKey] !== undefined ? choices[storageKey] : defaultId;
 
-    const icon = renderPreferenceIcon(selectedId, getVariantIcon(findVariant(piece.variants, selectedId)));
+    const icon = renderPreferenceIcon(selectedId, getVariantIcon(findVariant(piece.variants, selectedId)), getVariantIconFallback(findVariant(piece.variants, selectedId)));
     icon.title = piece.label;
     pieceEl.appendChild(icon);
     const select = buildVariantSelect(piece.variants, selectedId, (newId) => {
@@ -2158,7 +2545,7 @@ function buildSidebar() {
       if (pet) {
         const petImg = document.createElement("img");
         petImg.className = "sidebar-pet-icon";
-        petImg.src = `${WIKI}/images/${pet.file}`;
+        setIconWithFallback(petImg, `${LOCAL_IMG_DIR}/pets/${pet.file}`, `${WIKI}/images/${pet.file}`);
         petImg.alt = "";
         petImg.title = pet.name;
         petImg.loading = "lazy";
@@ -2587,6 +2974,10 @@ function route() {
   }
   if (slug === "converter") {
     renderConverter();
+    return;
+  }
+  if (slug === "rune-calculator") {
+    renderRuneCalculator();
     return;
   }
   if (slug === "preferences") {

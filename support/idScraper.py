@@ -123,6 +123,10 @@ if "4699" in items:
     items["19266"] = items["4699"]
 if "30843" in items:
     items["30844"] = items["30843"]
+if "21015" in items:
+    items["21017"] = items["21015"]
+if "23739" in items:
+    items["23741"] = items["23739"]
 
 
 # Prepare JavaScript content

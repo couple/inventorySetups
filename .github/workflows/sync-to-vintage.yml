@@ -1,0 +1,69 @@
+name: Sync to vintageosrs.com
+
+# Whenever the setups site changes on main, copy it into the Vintage website repo
+# and rebuild the Vintage /setups/ page. Vintage's Vercel project then redeploys.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'index.html'
+      - 'js/**'
+      - 'css/**'
+      - 'assets/**'
+      - 'support/wikiImgs/**'
+  workflow_dispatch:
+
+concurrency:
+  group: sync-to-vintage
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out setups
+        uses: actions/checkout@v4
+        with:
+          path: setups
+
+      - name: Check out Vintage
+        uses: actions/checkout@v4
+        with:
+          repository: Weebzu/Vintage-OSRS
+          token: ${{ secrets.VINTAGE_SETUPS_SYNC_TOKEN }}
+          path: vintage
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Copy files across
+        run: |
+          DEST=vintage/vintage-clan/public/setups
+          mkdir -p "$DEST/css" "$DEST/support"
+          # --delete so items removed here are removed there too.
+          # vintage-setups.css is Vintage-only and never touched.
+          rsync -a --delete setups/js/      "$DEST/js/"
+          rsync -a --delete setups/assets/  "$DEST/assets/"
+          rsync -a --delete setups/support/wikiImgs/ "$DEST/support/wikiImgs/"
+          cp setups/css/style.css "$DEST/css/style.css"
+          # The setups index.html is wrapped in the Vintage header to make /setups/index.html
+          cp setups/index.html vintage/vintage-clan/setups-source.html
+
+      - name: Build the Vintage setups page
+        working-directory: vintage
+        run: node scripts/build-setups-page.js
+
+      - name: Commit and push to Vintage
+        working-directory: vintage
+        run: |
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "Already up to date."
+            exit 0
+          fi
+          git config user.name  "setups-sync[bot]"
+          git config user.email "setups-sync@users.noreply.github.com"
+          git add vintage-clan/public/setups vintage-clan/setups-source.html
+          git commit -m "Sync setups from couple/inventorySetups@${GITHUB_SHA::7}"
+          git push

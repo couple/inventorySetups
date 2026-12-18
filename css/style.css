@@ -586,7 +586,11 @@ a:hover {
   border-color: transparent;
 }
 
+.gear-slot a {
+  display: flex;
+}
 .gear-slot img {
+  display: block;
   max-width: 32px;
   max-height: 32px;
   image-rendering: pixelated;
@@ -1121,4 +1125,169 @@ a:hover {
 
 .highlight-hex.is-invalid {
   border-color: #e05555;
+}
+
+/* ---------------- Rune Calculator page ---------------- */
+
+.runecalc-book-title {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.runecalc-book-icon {
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+}
+
+/* Spellbook panel, styled after the in-game interface. The height is set
+   from JS so all four panels match. */
+.spellbook-grid {
+  display: grid;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 10px 8px;
+  justify-items: center;
+  align-items: center;
+  background: #3b352b;
+  border: 1px solid #1d1a14;
+  border-radius: 4px;
+  box-shadow: inset 0 0 0 2px #574d3a;
+}
+
+.spell-slot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  margin: 0;
+  background: transparent;
+  border: 2px solid transparent;
+  border-radius: 4px;
+  font: inherit;
+  color: inherit;
+}
+
+.spell-slot img {
+  max-width: 32px;
+  max-height: 32px;
+  image-rendering: pixelated;
+  pointer-events: none;
+}
+
+button.spell-slot {
+  cursor: pointer;
+  transition: background-color 0.1s, border-color 0.1s;
+}
+
+button.spell-slot:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+button.spell-slot:focus-visible {
+  outline: 2px solid #d9b94a;
+  outline-offset: 1px;
+}
+
+button.spell-slot.selected {
+  background: rgba(217, 185, 74, 0.22);
+  border-color: #d9b94a;
+}
+
+.spell-slot.inert {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.runecalc-results {
+  margin-top: 4px;
+}
+
+.runecalc-results-heading {
+  margin-top: 8px;
+}
+
+.runecalc-summary {
+  color: var(--text-dim);
+  margin: 0 0 14px 0;
+}
+
+.runecalc-option {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 14px 16px;
+  margin-bottom: 12px;
+  max-width: 836px; /* two spellbook panels wide */
+}
+
+.runecalc-option-label {
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-faint);
+  margin-bottom: 10px;
+}
+
+.rune-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* Every rune box is the same width, whatever the rune is called. */
+.rune-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  flex: 0 0 150px;
+  width: 150px;
+  padding: 6px 8px;
+  background: #222329;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+/* A rune that differs between the options. */
+.rune-chip.differs {
+  background: rgba(166, 138, 82, 0.2);
+  border-color: var(--accent);
+}
+
+.rune-chip img {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+
+.rune-chip-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.25;
+}
+
+.rune-chip-name {
+  font-size: 13px;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rune-chip-sub {
+  font-size: 11px;
+  color: var(--text-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
